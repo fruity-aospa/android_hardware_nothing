@@ -43,7 +43,7 @@
             android:title="@string/pref_animation_reverse_title" />
 
         <SwitchPreferenceCompat
-            android:defaultValue="true"
+            android:defaultValue="false"
             android:dependency="glyph_settings_notifs_sub_toggle"
             android:key="glyph_settings_notifs_silent_toggle"
             android:summary="@string/pref_notification_silent_summary"

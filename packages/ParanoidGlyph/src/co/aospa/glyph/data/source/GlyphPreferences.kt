@@ -268,7 +268,7 @@ class GlyphPreferences(private val context: Context, private val config: GlyphCo
         get() = areNotificationsEnabled && preferences.getBoolean(KEY_NOTIFICATIONS_TONE_SYNC, true)
 
     val areSilentNotificationsEnabled: Boolean
-        get() = areNotificationsEnabled && preferences.getBoolean(KEY_NOTIFICATIONS_SILENT, true)
+        get() = areNotificationsEnabled && preferences.getBoolean(KEY_NOTIFICATIONS_SILENT, false)
 
     fun notificationPreferences(packageName: String) =
         context.getSharedPreferences("notif_$packageName", Context.MODE_PRIVATE)

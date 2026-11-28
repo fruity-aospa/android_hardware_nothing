@@ -7,6 +7,7 @@ package co.aospa.glyph.Services
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.NotificationListenerService.RankingMap
@@ -58,8 +59,14 @@ class NotificationService : NotificationListenerService() {
     /** Whether the system has connected the listener, before which notifications cannot be read. */
     private var isConnected = false
 
+    /** Keys of currently posted notifications, so silent updates do not re-trigger animations. */
+    private val activeKeys = hashSetOf<String>()
+
     /** Determinate notification progress, newest update last. */
     private val progressNotifications = linkedMapOf<String, Int>()
+
+    /** Timestamp of last notification animation playback to avoid burst strobing. */
+    private var lastPlayedAtMs = 0L
 
     override fun onCreate() {
         GlyphLog.d(TAG) { "Notifications watched" }
@@ -81,12 +88,15 @@ class NotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
+        activeKeys.clear()
+        activeNotifications.orEmpty().forEach { activeKeys.add(it.key) }
         holdEssential()
         syncProgress()
     }
 
     override fun onListenerDisconnected() {
         isConnected = false
+        activeKeys.clear()
         animator.stopEssential()
         progressNotifications.clear()
         animator.endProgress()
@@ -96,6 +106,7 @@ class NotificationService : NotificationListenerService() {
     override fun onDestroy() {
         GlyphLog.d(TAG) { "Notifications no longer watched" }
         scope.cancel()
+        activeKeys.clear()
         animator.stopEssential()
         progressNotifications.clear()
         animator.endProgress()
@@ -105,18 +116,9 @@ class NotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
         updateProgress(sbn)
 
+        val isUpdate = !activeKeys.add(sbn.key)
         if (!preferences.areNotificationsEnabled || !sbn.isWanted(rankingMap)) {
             return
-        }
-
-        if (preferences.isAppEnabled(sbn.packageName)) {
-            wakeLock.acquireForAnimation()
-            val hasOverride = preferences.hasNotificationAnimationOverride(sbn.packageName)
-            animator.playNotification(
-                preferences.notificationAnimation(sbn.packageName),
-                preferences.isNotificationAnimationReversed(sbn.packageName),
-                preferences.areNotificationTonesSynced && !hasOverride,
-            )
         }
 
         if (
@@ -125,9 +127,41 @@ class NotificationService : NotificationListenerService() {
         ) {
             animator.playEssential()
         }
+
+        if (!preferences.isAppEnabled(sbn.packageName)) {
+            return
+        }
+
+        // Progress notifications drive the progress bar strip rather than flashing the glyphs.
+        if (sbn.hasProgress()) {
+            return
+        }
+
+        if (isUpdate && (sbn.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0) {
+            return
+        }
+
+        if (sbn.notification.suppressAlertingDueToGrouping()) {
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPlayedAtMs < 500L) {
+            return
+        }
+        lastPlayedAtMs = now
+
+        wakeLock.acquireForAnimation()
+        val hasOverride = preferences.hasNotificationAnimationOverride(sbn.packageName)
+        animator.playNotification(
+            preferences.notificationAnimation(sbn.packageName),
+            preferences.isNotificationAnimationReversed(sbn.packageName),
+            preferences.areNotificationTonesSynced && !hasOverride,
+        )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        activeKeys.remove(sbn.key)
         progressNotifications.remove(sbn.key)
         showProgress()
         holdEssential()
@@ -185,12 +219,32 @@ class NotificationService : NotificationListenerService() {
         if (isEssential) animator.playEssential() else animator.stopEssential()
     }
 
+    private fun StatusBarNotification.hasProgress(): Boolean {
+        val extras = notification.extras ?: return false
+        if (extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)) return true
+        val progress = extras.getInt(Notification.EXTRA_PROGRESS, -1)
+        val maximum = extras.getInt(Notification.EXTRA_PROGRESS_MAX, -1)
+        return progress >= 0 && maximum > 0
+    }
+
     /**
      * Whether the strips should answer this notification at all: ongoing ones are already on
-     * screen, some apps and channels are never interesting, and do not disturb outranks the rest.
+     * screen, silent/muted/suppressed ones stay quiet, and do not disturb outranks the rest.
      */
     private fun StatusBarNotification.isWanted(rankingMap: RankingMap?): Boolean {
-        if (isOngoing || packageName in APPS_TO_IGNORE) {
+        if (
+            isOngoing ||
+                !isClearable ||
+                (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
+                packageName in APPS_TO_IGNORE
+        ) {
+            return false
+        }
+
+        if (
+            notification.category == Notification.CATEGORY_TRANSPORT ||
+                notification.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
+        ) {
             return false
         }
 
@@ -202,22 +256,30 @@ class NotificationService : NotificationListenerService() {
         // Ranking carries the posted notification's user and conversation channel.
         val ranking = Ranking()
         val hasRanking = rankingMap?.getRanking(key, ranking) == true
-        val channel = if (hasRanking) ranking.channel else null
-        val importance = if (hasRanking) ranking.importance else channel?.importance
-        val canBypassDnd = channel?.canBypassDnd() == true
+        if (!hasRanking || ranking.isSuspended) {
+            return false
+        }
+
+        val channel = ranking.channel
+        val importance = ranking.importance
+        val isSilentNotification =
+            importance < NotificationManager.IMPORTANCE_DEFAULT ||
+                ranking.isAmbient ||
+                notification.isSilent ||
+                (channel != null && channel.sound == null && !channel.shouldVibrate())
 
         GlyphLog.d(TAG) {
-            "$packageName:$channelId importance $importance, bypasses dnd $canBypassDnd"
+            "$packageName:$channelId importance $importance, silent $isSilentNotification, dnd ${ranking.matchesInterruptionFilter()}"
         }
 
         val isVisible =
-            importance == null ||
-                importance >= NotificationManager.IMPORTANCE_DEFAULT ||
+            !isSilentNotification ||
                 (preferences.areSilentNotificationsEnabled &&
                     importance > NotificationManager.IMPORTANCE_NONE)
         val isAllowed =
-            notificationManager.currentInterruptionFilter <=
-                NotificationManager.INTERRUPTION_FILTER_ALL || canBypassDnd
+            ranking.matchesInterruptionFilter() &&
+                (ranking.suppressedVisualEffects and
+                    NotificationManager.Policy.SUPPRESSED_EFFECT_LIGHTS) == 0
 
         return isVisible && isAllowed
     }
