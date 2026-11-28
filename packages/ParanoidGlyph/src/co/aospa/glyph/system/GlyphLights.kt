@@ -136,7 +136,7 @@ class GlyphLights(context: Context, private val config: GlyphConfig) {
         val strips = strips ?: return
 
         val request = LightsRequest.Builder()
-        strips.groups.getValue(group).forEach { request.addLight(it, stateOf(0f)) }
+        strips.groups.getValue(group).forEach { request.clearLight(it) }
 
         strips.session.requestLights(request.build())
     }
@@ -167,7 +167,8 @@ class GlyphLights(context: Context, private val config: GlyphConfig) {
     /** Turns a brightness into a color. The strips are white only. */
     private fun colorOf(level: Float): Int {
         val channel = (level / config.maxBrightness * 255f).roundToInt().coerceIn(0, 255)
-        return Color.rgb(channel, channel, channel)
+        // Use 0 instead of 0xFF000000 (Color.BLACK), which collides with LightsService's post-effect sentinel.
+        return if (channel == 0) Color.TRANSPARENT else Color.rgb(channel, channel, channel)
     }
 
     /** Turns a brightness into the state of a light. */

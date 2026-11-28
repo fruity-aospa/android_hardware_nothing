@@ -403,8 +403,16 @@ class GlyphAnimator(
             if (displayed === playback) draw(playback)
 
             // Wait it out, so the next animation does not cut this one short.
+            // Hand off slightly before LightsService completes when Essential glyphs stay lit,
+            // avoiding a 1-frame blank-out of the Essential segments.
             if (iterations == 0) awaitCancellation()
-            delay(GlyphLights.FRAME_PERIOD * frames.size)
+            val holdPeriod =
+                if (isEssentialHeld && group == Group.GLYPHS && frames.size > 1) {
+                    GlyphLights.FRAME_PERIOD * (frames.size - 1)
+                } else {
+                    GlyphLights.FRAME_PERIOD * frames.size
+                }
+            delay(holdPeriod)
 
             claims.remove(owner)
             render()
