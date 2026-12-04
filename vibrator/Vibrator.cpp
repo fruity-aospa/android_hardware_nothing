@@ -102,11 +102,11 @@ static int32_t levelToStrength(float level) {
 }
 
 // Explicit tier mapping for discrete EffectStrength settings so every effect
-// cleanly traverses all three hardware prebaked waveform envelopes.
+// stays above the weakest waveform and gain separates the levels.
 static int32_t effectStrengthToStrength(EffectStrength es) {
     switch (es) {
-        case EffectStrength::LIGHT:  return 45;   // tier 0
-        case EffectStrength::MEDIUM: return 78;   // tier 1
+        case EffectStrength::LIGHT:  return 78;   // tier 1, tier 0 is too weak to feel
+        case EffectStrength::MEDIUM:
         case EffectStrength::STRONG:
         default:                     return RICHTAP_STRENGTH_MAX;  // tier 2
     }
@@ -115,8 +115,8 @@ static int32_t effectStrengthToStrength(EffectStrength es) {
 // Continuous perceptual gain scaling factor for EffectStrength.
 static float effectStrengthToScale(EffectStrength es) {
     switch (es) {
-        case EffectStrength::LIGHT:  return 0.42f;
-        case EffectStrength::MEDIUM: return 0.72f;
+        case EffectStrength::LIGHT:  return 0.45f;
+        case EffectStrength::MEDIUM: return 0.78f;
         case EffectStrength::STRONG:
         default:                     return 1.0f;
     }
@@ -316,8 +316,8 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es,
     float weight;
 
     // Keep the effects distinct like Pixel tuning: ticks are the lighter
-    // tick waveform, clicks sit comfortably below max drive, and heavy clicks/thuds
-    // use full authority while EffectStrength shifts both tier and hardware gain.
+    // tick waveform, clicks use full drive so the light, medium and hard settings
+    // have the most room between them.
     switch (effect) {
         case Effect::TICK:
             id = RICHTAP_JND_EFFECT_TICK;
@@ -330,7 +330,7 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es,
         case Effect::CLICK:
         case Effect::DOUBLE_CLICK:
             id = RICHTAP_JND_EFFECT_CLICK;
-            weight = 0.88f;
+            weight = 1.0f;
             break;
         case Effect::POP:
             id = RICHTAP_JND_EFFECT_CLICK;
